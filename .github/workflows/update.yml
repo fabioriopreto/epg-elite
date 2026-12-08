@@ -2,9 +2,15 @@ name: Update Elite EPG
 
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '37 */4 * * *'
 
 permissions:
   contents: read
+
+concurrency:
+  group: elite-epg-pages
+  cancel-in-progress: false
 
 jobs:
   update:
@@ -17,6 +23,14 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Retrieve previous EPG
+        run: |
+          curl -q --fail --silent --connect-timeout 10 \
+            --max-time 45 --max-filesize 104857600 \
+            --proto '=https' \
+            "https://fabioriopreto.github.io/epg-elite/epg.xml" \
+            -o anterior.xml || rm -f anterior.xml
+
       - name: Generate and audit EPG
         env:
           ELITE_SERVER: ${{ secrets.ELITE_SERVER }}
@@ -24,11 +38,39 @@ jobs:
           ELITE_PASSWORD: ${{ secrets.ELITE_PASSWORD }}
           ELITE_LEGACY_HOST: usa.cymru
         run: |
-          python3 update_epg.py --output-dir saida
+          python3 update_epg.py \
+            --output-dir saida \
+            --previous anterior.xml
 
       - name: Validate generated files
+        shell: bash
         run: |
           test -s saida/epg.xml
           test -s saida/epg.xml.gz
           gzip -t saida/epg.xml.gz
-          echo "XML and XML.GZ generated successfully."
+          gzip -dc saida/epg.xml.gz | cmp - saida/epg.xml
+          mkdir public
+          cp saida/epg.xml saida/epg.xml.gz public/
+          echo "EPG validation: OK"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+
+  deploy:
+    needs: update
+    runs-on: ubuntu-latest
+
+    permissions:
+      pages: write
+      id-token: write
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
